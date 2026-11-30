@@ -31,7 +31,7 @@
     wrap.id = 'ms-consent-wrap';
     wrap.innerHTML =
       '<div id="ms-consent" role="dialog" aria-label="Cookie consent">' +
-      '<p>We use cookies for analytics and to show relevant ads via Google AdSense. ' +
+      '<p>We use cookies for analytics to understand how the site is used. ' +
       'See our <a href="/privacy">Privacy Policy</a>. You can accept or reject non-essential cookies.</p>' +
       '<div class="ms-btns">' +
       '<button id="ms-reject" type="button">Reject</button>' +

@@ -12,6 +12,10 @@ aitool-picks 发布前强制门禁（pre-publish gate）。
      单品评测 2200 / 汇总清单 3500 / 对比 2000 / 教程 1500 / 新闻 800；
      ★只对新文章硬卡 FAIL；存量旧文一律不检查（用户"旧的不管"）；
      历史冻结集 _wordcount_frozen.json（39 篇）继续全豁免；超长不卡不警告）
+  ⑥ 转化力/实测内核证据链（2026-11-23 立，规则↔门禁全对齐）：
+     新文须内嵌 evidence-manifest 逐条声明 §14.1 八条证据 + 标题钩子 + 摘要 150-160
+     且含标题主题词 + FAQ≥4 + how-we-test + 一手数据挂 verify_script；
+     引用文件真实存在、来源禁竞品/洗图。只对新增文章硬卡，存量豁免。
 
 
 任何一次 push，若改动涉及【新增图】或【新增/修改 posts 文章】，
@@ -40,6 +44,26 @@ CATEGORY_MAP = {
 }
 
 NUMERIC_FIELDS = r"(?:ratingValue|bestRating|worstRating|ratingCount|reviewCount|price|wordCount)"
+
+# ---------------------------------------------------------------------------
+# ⑥ 转化力/实测内核门禁（2026-11-23 用户确立"规则↔门禁全对齐"）
+#    思路：主观质量机器判不了真假 → 改为校验【证据清单 evidence-manifest】的
+#    完整性 + 引用文件真实存在 + 来源合法（禁竞品图）。造假需同时伪造清单+文件。
+#    每篇新文内嵌 <script type="application/json" id="evidence-manifest">，
+#    逐条声明 §14.1 的 8 条证据。详见项目总中枢《规则门禁对照表.md》。
+# ---------------------------------------------------------------------------
+EVIDENCE_KEYS = [
+    "signup_screenshot",     # ①真实注册后产品截图
+    "pricing_screenshot",    # ②实测定价截图
+    "free_limits",           # ③免费版限制实测
+    "first_hand_data",       # ④一手小数据（须可复现）
+    "competitor_compare",    # ⑤同任务竞品对比
+    "failure_cases",         # ⑥失败/不适用场景
+    "by_persona",            # ⑦按人群给结论
+    "followup_30d",          # ⑧上线30天回访（新文允许 scheduled，回检文须 present）
+]
+# 禁用的图片来源：竞品评测站/洗图（用户 2026-11-23 拍板封死）
+BAD_EVIDENCE_SOURCE = re.compile(r"competitor|rival|other[-_ ]review|scraped|洗图|竞品", re.I)
 
 
 def load_prov():
@@ -302,6 +326,98 @@ def check_listing_order(rel):
     return errs
 
 
+def check_evidence_manifest(rel):
+    """⑥ 实测内核证据链门禁（只对新增文章生效）。
+    校验：① evidence-manifest 存在且是合法 JSON；② 8 条证据齐全；
+    ③ 每条 status=present 的截图/文件引用真实存在；④ 来源非竞品/洗图；
+    ⑤ 标题有钩子、摘要长度合规且标题品牌词出现在摘要里（防 tripo3d 类复制错文）；
+    ⑥ FAQ≥4 组、how-we-test 段存在；⑦ 一手数据须带 verification 标注。
+    无法机器判真假的（截图是否真注册后截的）靠人工审稿，但证据链缺失/造假成本低处由门禁卡死。"""
+    errs = []
+    path = os.path.join(REPO, rel)
+    try:
+        h = open(path, encoding="utf-8").read()
+    except Exception:
+        return errs
+    name = os.path.basename(rel)
+    if "tool-selector" in name:
+        return errs
+
+    # ⑤ 标题钩子 + 摘要长度 + 标题品牌词在摘要里（客观可判）
+    tm = re.search(r"<title>([^<]+)</title>", h)
+    dm = re.search(r'<meta\s+name="description"\s+content="([^"]+)"', h)
+    if not tm:
+        errs.append(f"[FAIL] {rel}: 缺 <title>")
+    else:
+        title = tm.group(1)
+        if not re.search(r"\d|vs\.?|best|top|review|guide|free|20\d\d|19\d\d|\?", title, re.I):
+            errs.append(f"[FAIL] {rel}: 标题无钩子（须含数字/年份/vs/best/review/free 等点击要素）—— §14.3")
+    if not dm:
+        errs.append(f"[FAIL] {rel}: 缺 meta description")
+    else:
+        desc = dm.group(1)
+        if not (150 <= len(desc) <= 160):
+            errs.append(f"[FAIL] {rel}: meta description {len(desc)} 字符，须 150–160 —— §14.3")
+        if tm:
+            # 标题去掉修饰后的首个实词（工具/主题名）应出现在摘要里，防复制粘贴错文
+            brand = re.split(r"\s*[:\-–—|]", tm.group(1))[0]
+            brand = re.sub(r"\s+(AI|Review|Guide|2026|2027|vs.*)$", "", brand, flags=re.I).strip()
+            if len(brand) >= 3 and brand.lower() not in desc.lower():
+                errs.append(
+                    f"[FAIL] {rel}: 标题主题词 '{brand}' 未出现在 meta description（疑似复制错文，"
+                    f"对照 tripo3d 事故）—— §14.3"
+                )
+
+    # FAQ ≥4 组（真实写法：class="faq-item" 或 h3 在 faq 段内）
+    faq_n = len(re.findall(r'class="[^"]*faq-item[^"]*"', h))
+    if faq_n < 4:
+        faq_n2 = len(re.findall(r'<h3[^>]*>', h[h.find('id="faq"') if 'id="faq"' in h else 0:]))
+        if faq_n2 < 4:
+            errs.append(f"[FAIL] {rel}: FAQ 只 {max(faq_n, faq_n2)} 组，须 ≥4 —— §14.2")
+
+    # how-we-test 段（客观存在性）
+    if not re.search(r'class="[^"]*how-we-test|id="how-we-test"|How we test', h, re.I):
+        errs.append(f"[FAIL] {rel}: 缺 how-we-test 段（§一 A 强制组件，§14 实测内核基础）")
+
+    # 证据清单（8 条）—— 主观质量转成"证据链完整性"
+    em = re.search(r'<script[^>]*id="evidence-manifest"[^>]*>([\s\S]*?)</script>', h, re.I)
+    if not em:
+        errs.append(f"[FAIL] {rel}: 缺 <script id=\"evidence-manifest\"> 证据清单（§14.1 八条逐项声明，新文强制）")
+        return errs
+    try:
+        ev = json.loads(em.group(1))
+    except Exception as e:
+        errs.append(f"[FAIL] {rel}: evidence-manifest 不是合法 JSON（{e}）")
+        return errs
+    for key in EVIDENCE_KEYS:
+        item = ev.get(key)
+        if not item or not isinstance(item, dict):
+            errs.append(f"[FAIL] {rel}: 证据清单缺第 {EVIDENCE_KEYS.index(key)+1} 条 '{key}' —— §14.1")
+            continue
+        status = str(item.get("status", "")).lower()
+        if status not in ("present", "scheduled", "na"):
+            errs.append(f"[FAIL] {rel}: 证据 '{key}' status 须 present/scheduled/na，当前={status}")
+            continue
+        # 新文：除第⑧条（30天回访可排期）外，其余必须 present
+        if status in ("scheduled", "na") and key != "followup_30d":
+            errs.append(f"[FAIL] {rel}: 证据 '{key}' 新文不能标 {status}，须实际完成(present)")
+            continue
+        src = str(item.get("source", ""))
+        if src and BAD_EVIDENCE_SOURCE.search(src):
+            errs.append(f"[FAIL] {rel}: 证据 '{key}' 来源='{src}' 命中禁用的竞品/洗图来源 —— §14.1 图片拍板")
+        # 引用的截图/校验文件必须真实存在
+        for fkey in ("file", "verify_script"):
+            fp = item.get(fkey)
+            if fp:
+                real = os.path.join(REPO, str(fp).lstrip("/"))
+                if not os.path.exists(real):
+                    errs.append(f"[FAIL] {rel}: 证据 '{key}' 的 {fkey}='{fp}' 文件不存在（真实坏链/造假）")
+        # 一手数据须挂可复现校验脚本
+        if key == "first_hand_data" and status == "present" and not item.get("verify_script"):
+            errs.append(f"[FAIL] {rel}: 一手数据必须挂 verify_script（可复现校验，禁编造）—— §14.1 ④")
+    return errs
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--file":
         files = [sys.argv[2]]
@@ -332,6 +448,11 @@ def main():
         e, w = check_word_count(p, p in added)
         errors += e
         warnings += w
+
+    # ---- ⑥ 转化力/实测内核证据链门禁：只对【新增】文章硬卡，存量豁免 ----
+    for p in posts:
+        if p in added:
+            errors += check_evidence_manifest(p)
 
     # ---- ④ 列表页排序门禁 ----
     for f in files:
@@ -415,13 +536,11 @@ def main():
         if not rec.get("og_hero_same"):
             errors.append(f"[FAIL] {img}: og:image 与 hero 图必须同文件")
 
-    for img, cat in post_cats.items():
-        rec = prov.get(img)
-        if rec and rec.get("source") == "openverse" and lib_has_category(cat):
-            errors.append(
-                f"[FAIL] {img}: 文章归 '{cat}' 类，备用图片库 {CATEGORY_MAP.get(cat)} 有可用图，"
-                f"必须先用图库真实照（除非 library_reason 充分说明不贴题）"
-            )
+    # 2026-11-23 图片来源唯一真规：官方素材库。旧"备用图库优先"门禁已停用
+    # （它只允许 source=openverse 触发，新文走官方素材库 source=official_media_kit，
+    #  不会命中；保留本注释说明为何不再强制图库，避免以后误以为是漏写）。
+    # 新文图片来源由 evidence-manifest 的 source 字段 + provenance 的官方 URL 留痕保证，
+    # 禁竞品/洗图已在 check_evidence_manifest 的 BAD_EVIDENCE_SOURCE 正则里卡死。
 
     print("=" * 60)
     print("aitool-picks 发布前门禁（配图 + 结构 + 日期/JSON-LD + 字数）")
